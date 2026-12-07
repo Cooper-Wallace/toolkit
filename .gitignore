@@ -1,0 +1,33 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Packaging / distribution
+*.egg-info/
+.eggs/
+dist/
+build/
+wheels/
+
+# Test & coverage caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.out
+htmlcov/
+
+# Environment & secrets
+.env
+.env.*
+
+# Tool runtime artifacts
+.dedup-quarantine/
