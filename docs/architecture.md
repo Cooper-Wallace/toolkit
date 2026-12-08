@@ -1,22 +1,77 @@
 # Architecture
 
-`toolkit` is structured as a modular `src/`-layout Python package designed to host independent, single-purpose QOL CLI tools under one repository without tight coupling between tools.
+`toolkit` uses a polyglot monorepo architecture: a single zero-dependency Go manager CLI (`toolkit`) coordinates discovery, isolated installation, health verification, and self-updates for independent tools under `tools/<name>/`.
 
-## Package Layout
+## Repository Layout
 
 ```text
 toolkit/
-├── install.sh                 # Idempotent venv + $HOME/.local/bin symlink installer
-├── pyproject.toml             # Package metadata, entrypoints, ruff/mypy/pytest config
+├── go.mod                      # Go module definition (github.com/Cooper-Wallace/toolkit)
+├── install.sh                  # Idempotent Go build + selective tool installer
+├── cmd/
+│   └── toolkit/                # Go CLI entrypoint (`toolkit list|install|uninstall|doctor|update`)
+├── internal/
+│   └── registry/               # Manifest parser, isolated installers, diagnostics, updater
+├── tools/
+│   └── media-dedup/            # Self-contained Python tool
+│       ├── tool.json           # Tool manifest consumed by Go registry & release workflow
+│       ├── pyproject.toml      # Isolated package metadata, ruff/mypy/pytest config
+│       ├── src/media_dedup/    # Media deduplication & smart renamer package
+│       └── tests/              # Automated pytest suite
 ├── docs/
-│   └── architecture.md        # System and pipeline documentation
-├── src/
-│   └── toolkit/
-│       ├── __init__.py        # Package version (__version__)
-│       ├── cli.py             # Top-level dispatcher (`toolkit <tool> [args...]`)
-│       └── media_dedup/       # Image & video deduplication tool
-└── tests/                     # Automated pytest suite
+│   └── architecture.md         # System, manifest, packaging, and pipeline documentation
+└── .github/
+    └── workflows/              # CI (`ci.yml`), Release (`release.yml`), PR lint (`semantic-pr.yml`)
 ```
+
+## Polyglot Design & `tool.json` Schema
+
+Each tool resides in its own subdirectory `tools/<name>/` and declares its runtime contract in `tools/<name>/tool.json`:
+
+```json
+{
+  "name": "media-dedup",
+  "description": "Local image and video deduplication (SHA-256, dHash, watermark/crop detection) and smart subject-based filename renamer",
+  "lang": "python",
+  "entrypoints": ["media-dedup"],
+  "required_deps": [],
+  "optional_deps": ["ffmpeg", "ffprobe", "gio"],
+  "min_python": "3.10"
+}
+```
+
+### Schema Fields
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `name` | `string` | Yes | Unique tool identifier; must not contain `/` or `..`. |
+| `description` | `string` | No | Human-readable summary displayed by `toolkit list`. |
+| `lang` | `string` | Yes | Runtime type: `"python"`, `"go"`, or `"bash"`. |
+| `entrypoints` | `string[]` | Yes | Non-empty list of executable names exposed in `$HOME/.local/bin`. |
+| `required_deps` | `string[]` | No | External binaries required on `PATH` (verified by `toolkit doctor`). |
+| `optional_deps` | `string[]` | No | External binaries that unlock extra capabilities (warned if absent). |
+| `min_python` | `string` | No | Minimum Python `major.minor` version for `"python"` tools. |
+
+## Isolated Per-Tool Installation
+
+To eliminate dependency conflicts across tools:
+
+- **Go Manager Binary**: `install.sh` compiles `./cmd/toolkit` with `-ldflags "-s -w -X main.Version=<tag|dev>"` into `$HOME/.local/bin/toolkit`.
+- **Python Tools (`lang: "python"`)**: `toolkit install` provisions an isolated virtualenv per tool at `$HOME/.local/share/toolkit/venvs/<tool-name>/` (preferring `uv` when available, falling back to `python3 -m venv` + `pip`) and symlinks each declared entrypoint from the virtualenv's `bin/` directory into `$HOME/.local/bin/<entrypoint>`.
+- **Go Tools (`lang: "go"`)**: `toolkit install` compiles the tool module into `$HOME/.local/share/toolkit/bin/<tool-name>/` (or `$HOME/.local/bin/`) and exposes its entrypoints in `$HOME/.local/bin`.
+- **Bash Tools (`lang: "bash"`)**: `toolkit install` validates executable permissions and links entrypoints into `$HOME/.local/bin`.
+- **Remote Direct Installation**: Python tools remain directly installable without cloning via `uv tool install "git+https://github.com/Cooper-Wallace/toolkit.git#subdirectory=tools/<name>"`.
+
+## GitHub Release Asset Packaging
+
+Pushing a `v*` tag triggers `.github/workflows/release.yml`, which produces a self-contained release payload in `dist/`:
+
+1. **Cross-Compiled `toolkit` Binaries**: `CGO_ENABLED=0` binaries for `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, and `windows/amd64` with `main.Version` injected via `-ldflags`.
+2. **Python Tool Wheels**: Built per `tools/*/pyproject.toml` via `uv build --wheel --out-dir ../../dist`.
+3. **Standalone Go Tool Binaries**: Cross-compiled for any `tools/*/go.mod` module.
+4. **Release Manifest & Integrity Verification**:
+   - `tools-manifest.json`: Aggregates all `tools/*/tool.json` manifests alongside the release `"version"` tag.
+   - `checksums.txt`: `sha256sum` digests for every release asset, verified by `toolkit update` prior to binary replacement.
 
 ## `media-dedup` Multi-Stage Pipeline
 
@@ -27,19 +82,17 @@ toolkit/
 2. **Perceptual Image dHash & Watermark/Crop Variant Detection**:
    Computes difference hashes (dHash) across full frames and cropped interior regions so resized, recompressed, bordered, or corner-watermarked variants cluster together accurately.
 3. **Video Multi-Frame dHash**:
-   Samples representative frames across video timelines and compares multi-frame perceptual signatures to identify re-encoded or trimmed video duplicates.
+   Samples representative frames across video timelines via `ffmpeg`/`ffprobe` and compares multi-frame perceptual signatures to identify re-encoded or trimmed video duplicates.
 4. **Quality Ranking**:
    Scores each duplicate cluster member by resolution, pixel/frame fidelity, format characteristics, and file size to deterministically select the best keeper and mark the rest as duplicates.
 5. **Safe Quarantine (Default Mutating Action)**:
-   Defaults to dry-run previewing; when `--apply` is enabled, moves duplicates to `.dedup-quarantine/` (or routes to trash/delete when explicitly requested), preserving recoverability.
+   Defaults to dry-run previewing; when `--apply` is enabled, moves duplicates to `.dedup-quarantine/` (or routes to system Trash with `--trash` or permanent deletion with `--delete`), preserving recoverability by default.
 6. **Smart Filename Classification & Counter Renaming**:
-   Optionally classifies and renames retained assets using normalized subject labels and deterministic sequential counters (e.g., `<subject>-001.<ext>`) to eliminate camera/download noise.
+   By default (unless `--no-rename` is passed), classifies and renames retained assets using normalized subject labels (inferred from parent directory or overridden via `--subject`) and deterministic sequential counters (e.g., `<subject>-001.<ext>`).
 
-## Plugging New Tools Into `src/toolkit/`
+## Adding a New Tool
 
-Future QOL tools (such as `gdrive-import` and `gdrive-stats`) integrate cleanly with minimal boilerplate:
-
-1. Create a new subpackage under `src/toolkit/<tool_name>/` with a `cli.py` exposing `main(argv: list[str] | None = None) -> int`.
-2. Register the tool in `src/toolkit/cli.py` using a lazy import inside the dispatch branch so `toolkit --help` stays fast and isolated from optional/heavy tool imports.
-3. Optionally expose a standalone script entrypoint under `[project.scripts]` in `pyproject.toml` and add its symlink in `install.sh`.
-4. Add unit and dry-run/failure-mode tests under `tests/`.
+1. Create `tools/<tool-name>/tool.json` with valid manifest metadata.
+2. Add the language-specific project files (`pyproject.toml` + `src/` + `tests/`, `go.mod`, or executable bash script).
+3. Run the language-appropriate quality gates (`ruff`, `mypy`, `pytest` or `gofmt`, `go vet`, `go test`).
+4. Verify discovery and installation with `toolkit list`, `toolkit install --dry-run <tool-name>`, and `toolkit doctor`.

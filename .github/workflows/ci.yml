@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  go-cli:
+    name: Go CLI
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "Go files need formatting:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run Go tests
+        run: go test -v -race ./...
+
+  python-tools:
+    name: Python Tools
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Lint, typecheck, and test Python tools
+        run: |
+          for pyproject in tools/*/pyproject.toml; do
+            [ -e "$pyproject" ] || continue
+            tool_dir="$(dirname "$pyproject")"
+            echo "::group::Testing $tool_dir"
+            (
+              cd "$tool_dir"
+              uv venv .venv
+              uv pip install --python .venv/bin/python -e ".[dev]"
+              .venv/bin/ruff check src tests
+              .venv/bin/mypy src
+              .venv/bin/pytest -v
+            )
+            echo "::endgroup::"
+          done
+
+  shell-check:
+    name: Shell Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate install.sh syntax
+        run: bash -n install.sh
+
+      - name: Test install.sh dry-run
+        run: ./install.sh --dry-run --no-tools

@@ -10,8 +10,8 @@ from unittest.mock import patch
 import pytest
 from PIL import Image, ImageDraw
 
-from toolkit.media_dedup.engine import CleanOptions, clean_directory
-from toolkit.media_dedup.models import DuplicateAction, DuplicateReason
+from media_dedup.engine import CleanOptions, clean_directory
+from media_dedup.models import DuplicateAction, DuplicateReason
 
 
 def _make_scene_exact(width: int = 240, height: int = 180) -> Image.Image:
@@ -214,7 +214,7 @@ def test_engine_trash_fallback_when_gio_unavailable(tmp_path: Path) -> None:
     _make_scene_exact().save(a, format="PNG")
     b.write_bytes(a.read_bytes())
 
-    with patch("toolkit.media_dedup.engine.shutil.which", return_value=None):
+    with patch("media_dedup.engine.shutil.which", return_value=None):
         report = clean_directory(
             CleanOptions(
                 target_dir=folder,
@@ -286,8 +286,8 @@ def test_engine_guarded_failures_and_safe_degrades(tmp_path: Path) -> None:
     vid_c.write_bytes(b"different-video-bytes" * 20)
 
     with (
-        patch("toolkit.media_dedup.engine.ffmpeg_available", return_value=False),
-        patch("toolkit.media_dedup.engine.ffprobe_available", return_value=False),
+        patch("media_dedup.engine.ffmpeg_available", return_value=False),
+        patch("media_dedup.engine.ffprobe_available", return_value=False),
     ):
         report = clean_directory(
             CleanOptions(target_dir=folder, apply=False, rename=False)

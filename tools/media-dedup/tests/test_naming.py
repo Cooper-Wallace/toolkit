@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from toolkit.media_dedup.naming import (
+from media_dedup.naming import (
     FilenameKind,
     classify_filename,
     is_authentic_filename,

@@ -1,0 +1,141 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag override (optional)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Resolve release tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="$(git describe --tags --abbrev=0 2>/dev/null || echo 'dev')"
+          fi
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Cross-compile toolkit Go CLI
+        run: |
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            EXT=""
+            if [ "$GOOS" = "windows" ]; then
+              EXT=".exe"
+            fi
+            OUTPUT="dist/toolkit-${GOOS}-${GOARCH}${EXT}"
+            echo "Building ${OUTPUT} (version ${TAG})..."
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build \
+              -ldflags "-s -w -X main.Version=${TAG}" \
+              -o "$OUTPUT" ./cmd/toolkit
+          done
+
+      - name: Build Python tool wheels
+        run: |
+          mkdir -p dist
+          for pyproject in tools/*/pyproject.toml; do
+            [ -e "$pyproject" ] || continue
+            tool_dir="$(dirname "$pyproject")"
+            echo "Building wheel for ${tool_dir}..."
+            (
+              cd "$tool_dir"
+              uv build --wheel --out-dir ../../dist
+            )
+          done
+
+      - name: Build standalone Go tools
+        run: |
+          mkdir -p dist
+          for gomod in tools/*/go.mod; do
+            [ -e "$gomod" ] || continue
+            tool_dir="$(dirname "$gomod")"
+            tool_name="$(basename "$tool_dir")"
+            pkg="."
+            if [ -d "$tool_dir/cmd/$tool_name" ]; then
+              pkg="./cmd/$tool_name"
+            fi
+            echo "Building Go tool ${tool_name} (${pkg})..."
+            for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+              GOOS="${target%/*}"
+              GOARCH="${target#*/}"
+              EXT=""
+              if [ "$GOOS" = "windows" ]; then
+                EXT=".exe"
+              fi
+              (
+                cd "$tool_dir"
+                CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build \
+                  -ldflags "-s -w -X main.Version=${TAG}" \
+                  -o "../../dist/${tool_name}-${GOOS}-${GOARCH}${EXT}" "$pkg"
+              )
+            done
+          done
+
+      - name: Generate tools-manifest.json and checksums.txt
+        run: |
+          python3 - <<'PY'
+          import glob
+          import json
+          import os
+
+          tag = os.environ["TAG"]
+          tools = []
+          for path in sorted(glob.glob("tools/*/tool.json")):
+              with open(path, "r", encoding="utf-8") as f:
+                  tools.append(json.load(f))
+
+          manifest = {
+              "version": tag,
+              "tools": tools,
+          }
+          with open("dist/tools-manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          PY
+          (
+            cd dist
+            sha256sum * > checksums.txt
+          )
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          files: dist/*
+          generate_release_notes: true

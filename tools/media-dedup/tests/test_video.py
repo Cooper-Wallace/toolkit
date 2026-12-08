@@ -9,9 +9,9 @@ from unittest.mock import patch
 
 import pytest
 
-from toolkit.media_dedup.models import MediaFile, MediaType
-from toolkit.media_dedup.quality import select_better_media
-from toolkit.media_dedup.video import (
+from media_dedup.models import MediaFile, MediaType
+from media_dedup.quality import select_better_media
+from media_dedup.video import (
     extract_video_frame_hashes,
     ffmpeg_available,
     ffprobe_available,
@@ -46,7 +46,7 @@ def test_video_tools_missing_safe_degrade(tmp_path: Path) -> None:
     dummy_video = tmp_path / "clip.mp4"
     dummy_video.write_bytes(b"not-a-real-video")
 
-    with patch("toolkit.media_dedup.video.shutil.which", return_value=None):
+    with patch("media_dedup.video.shutil.which", return_value=None):
         assert ffmpeg_available() is False
         assert ffprobe_available() is False
         assert probe_video(dummy_video) is None
@@ -57,9 +57,9 @@ def test_probe_video_and_extract_handles_subprocess_failures(tmp_path: Path) -> 
     dummy_video = tmp_path / "broken.mp4"
     dummy_video.write_bytes(b"corrupt")
 
-    with patch("toolkit.media_dedup.video.ffprobe_available", return_value=True):
+    with patch("media_dedup.video.ffprobe_available", return_value=True):
         with patch(
-            "toolkit.media_dedup.video.subprocess.run",
+            "media_dedup.video.subprocess.run",
             side_effect=OSError("ffprobe failed"),
         ):
             assert probe_video(dummy_video) is None
@@ -67,7 +67,7 @@ def test_probe_video_and_extract_handles_subprocess_failures(tmp_path: Path) -> 
         bad_json = subprocess.CompletedProcess(
             args=["ffprobe"], returncode=0, stdout="{not-json", stderr=""
         )
-        with patch("toolkit.media_dedup.video.subprocess.run", return_value=bad_json):
+        with patch("media_dedup.video.subprocess.run", return_value=bad_json):
             assert probe_video(dummy_video) is None
 
         no_video = subprocess.CompletedProcess(
@@ -76,12 +76,12 @@ def test_probe_video_and_extract_handles_subprocess_failures(tmp_path: Path) -> 
             stdout='{"streams": [{"codec_type": "audio"}], "format": {}}',
             stderr="",
         )
-        with patch("toolkit.media_dedup.video.subprocess.run", return_value=no_video):
+        with patch("media_dedup.video.subprocess.run", return_value=no_video):
             assert probe_video(dummy_video) is None
 
-    with patch("toolkit.media_dedup.video.ffmpeg_available", return_value=True):
+    with patch("media_dedup.video.ffmpeg_available", return_value=True):
         with patch(
-            "toolkit.media_dedup.video.subprocess.run",
+            "media_dedup.video.subprocess.run",
             side_effect=subprocess.TimeoutExpired(cmd=["ffmpeg"], timeout=15),
         ):
             assert extract_video_frame_hashes(dummy_video, duration=0.4) == ()
