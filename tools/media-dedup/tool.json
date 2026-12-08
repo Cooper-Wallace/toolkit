@@ -1,0 +1,9 @@
+{
+  "name": "media-dedup",
+  "description": "Local image and video deduplication (SHA-256, dHash, watermark/crop detection) and smart subject-based filename renamer",
+  "lang": "python",
+  "entrypoints": ["media-dedup"],
+  "required_deps": [],
+  "optional_deps": ["ffmpeg", "ffprobe", "gio"],
+  "min_python": "3.10"
+}
