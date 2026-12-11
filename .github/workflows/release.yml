@@ -1,0 +1,38 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  pull-requests: write
+  statuses: write
+  actions: write
+  packages: write
+
+jobs:
+  release-stage:
+    name: "Semantic Release Gate"
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-release-prep.yml@v1
+    with:
+      staging-branch: "release-staging"
+      target-branch: "main"
+
+  package-release:
+    name: "Package & Upload Assets"
+    needs: release-stage
+    if: ${{ needs.release-stage.outputs.releases_created == 'true' }}
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-release-python.yml@v1
+    with:
+      tag-name: ${{ needs.release-stage.outputs.tag_name }}
+      python-version: "3.11"
+
+  container-release:
+    name: "Build & Publish Container Image"
+    needs: release-stage
+    if: ${{ needs.release-stage.outputs.releases_created == 'true' }}
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-release-docker.yml@v1
+    with:
+      tag-name: ${{ needs.release-stage.outputs.tag_name }}
