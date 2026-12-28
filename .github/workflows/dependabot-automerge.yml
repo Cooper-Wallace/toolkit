@@ -1,11 +1,10 @@
 name: "Dependabot Auto-Merge"
 
 on:
-  pull_request_target:
+  workflow_run:
+    workflows: ["CI"]
     types:
-      - opened
-      - reopened
-      - synchronize
+      - completed
 
 permissions:
   contents: write
@@ -13,5 +12,5 @@ permissions:
 
 jobs:
   dependabot-automerge:
-    if: github.actor == 'dependabot[bot]'
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.actor.login == 'dependabot[bot]'
     uses: Cooper-Wallace/repokit/.github/workflows/reusable-dependabot-automerge.yml@v1
