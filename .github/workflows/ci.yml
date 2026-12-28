@@ -12,8 +12,5 @@ permissions:
 
 jobs:
   ci:
-    uses: Cooper-Wallace/repokit/.github/workflows/reusable-go.yml@v1
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-ci.yml@v1
     secrets: inherit
-    with:
-      go-version: "1.23"
-      min-coverage: 80
