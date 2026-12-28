@@ -12,8 +12,5 @@ permissions:
 
 jobs:
   ci:
-    uses: Cooper-Wallace/repokit/.github/workflows/reusable-python.yml@v1
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-ci.yml@v1
     secrets: inherit
-    with:
-      python-version: "3.11"
-      min-coverage: 80
