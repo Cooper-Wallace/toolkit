@@ -13,8 +13,8 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from toolkit.media_dedup.engine import CleanOptions, clean_directory
-from toolkit.media_dedup.models import CleanReport, DuplicateAction, MediaFile
+from media_dedup.engine import CleanOptions, clean_directory
+from media_dedup.models import CleanReport, DuplicateAction, MediaFile
 
 
 def build_parser() -> argparse.ArgumentParser:

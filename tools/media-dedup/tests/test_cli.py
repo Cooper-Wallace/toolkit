@@ -1,4 +1,4 @@
-"""Tests for top-level toolkit CLI and media-dedup CLI."""
+"""Tests for media-dedup CLI."""
 
 from __future__ import annotations
 
@@ -8,28 +8,11 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from toolkit.cli import main as toolkit_main
-from toolkit.media_dedup.cli import main as media_dedup_main
+from media_dedup.cli import main as media_dedup_main
 
 
 def _write_png(path: Path, color: tuple[int, int, int] = (80, 120, 200)) -> None:
     Image.new("RGB", (64, 64), color=color).save(path, format="PNG")
-
-
-def test_toolkit_cli_help_and_dispatch(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        toolkit_main(["--help"])
-    assert exc_info.value.code == 0
-    captured = capsys.readouterr()
-    assert "media-dedup" in captured.out
-
-    with pytest.raises(SystemExit) as sub_exc:
-        toolkit_main(["media-dedup", "--help"])
-    assert sub_exc.value.code == 0
-    sub_captured = capsys.readouterr()
-    assert "Deduplicate images and videos" in sub_captured.out
-
-    assert toolkit_main([]) == 0
 
 
 def test_media_dedup_cli_dry_run_leaves_files_untouched(tmp_path: Path) -> None:

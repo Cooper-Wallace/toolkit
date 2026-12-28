@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from toolkit.media_dedup.models import MediaFile, MediaType
-from toolkit.media_dedup.quality import (
+from media_dedup.models import MediaFile, MediaType
+from media_dedup.quality import (
     image_quality_key,
     rank_group,
     select_better_media,

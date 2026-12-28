@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from toolkit.media_dedup.engine import CleanOptions, clean_directory
-from toolkit.media_dedup.hashing import (
+from media_dedup.engine import CleanOptions, clean_directory
+from media_dedup.hashing import (
     IMAGE_EXTENSIONS,
     VIDEO_EXTENSIONS,
     are_graphically_crop_compatible,
@@ -16,7 +16,7 @@ from toolkit.media_dedup.hashing import (
     hamming_distance,
     inspect_image,
 )
-from toolkit.media_dedup.models import (
+from media_dedup.models import (
     CleanReport,
     DuplicateAction,
     DuplicateGroup,
@@ -26,21 +26,21 @@ from toolkit.media_dedup.models import (
     MediaType,
     RenameAction,
 )
-from toolkit.media_dedup.naming import (
+from media_dedup.naming import (
     FilenameKind,
     classify_filename,
     is_authentic_filename,
     plan_renames,
     slugify_subject,
 )
-from toolkit.media_dedup.quality import (
+from media_dedup.quality import (
     IMAGE_FORMAT_QUALITY,
     image_quality_key,
     rank_group,
     select_better_media,
     video_quality_key,
 )
-from toolkit.media_dedup.video import (
+from media_dedup.video import (
     extract_video_frame_hashes,
     ffmpeg_available,
     ffprobe_available,

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from toolkit.media_dedup.hashing import (
+from media_dedup.hashing import (
     IMAGE_EXTENSIONS,
     VIDEO_EXTENSIONS,
     are_graphically_crop_compatible,
@@ -22,7 +22,7 @@ from toolkit.media_dedup.hashing import (
     hamming_distance,
     inspect_image,
 )
-from toolkit.media_dedup.models import (
+from media_dedup.models import (
     CleanReport,
     DuplicateAction,
     DuplicateGroup,
@@ -32,13 +32,13 @@ from toolkit.media_dedup.models import (
     MediaType,
     RenameAction,
 )
-from toolkit.media_dedup.naming import (
+from media_dedup.naming import (
     is_authentic_filename,
     plan_renames,
     slugify_subject,
 )
-from toolkit.media_dedup.quality import rank_group
-from toolkit.media_dedup.video import (
+from media_dedup.quality import rank_group
+from media_dedup.video import (
     extract_video_frame_hashes,
     ffmpeg_available,
     ffprobe_available,

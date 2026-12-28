@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from toolkit.media_dedup.models import MediaFile, MediaType
+from media_dedup.models import MediaFile, MediaType
 
 IMAGE_FORMAT_QUALITY: dict[str, int] = {
     ".png": 4,

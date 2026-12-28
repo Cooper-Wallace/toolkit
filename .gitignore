@@ -1,3 +1,9 @@
+# Go build & test artifacts
+bin/
+dist/
+coverage.out
+*.test
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
@@ -5,6 +11,7 @@ __pycache__/
 
 # Virtual environments
 .venv/
+tools/*/.venv/
 venv/
 ENV/
 env/
@@ -12,7 +19,6 @@ env/
 # Packaging / distribution
 *.egg-info/
 .eggs/
-dist/
 build/
 wheels/
 
@@ -22,8 +28,12 @@ wheels/
 .ruff_cache/
 .coverage
 .coverage.*
-coverage.out
 htmlcov/
+
+# OS & IDE files
+.DS_Store
+.idea/
+.vscode/*
 
 # Environment & secrets
 .env

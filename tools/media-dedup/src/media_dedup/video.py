@@ -11,8 +11,8 @@ from typing import Any
 
 from PIL import Image
 
-from toolkit.media_dedup.hashing import compute_dhash, hamming_distance
-from toolkit.media_dedup.models import MediaFile
+from media_dedup.hashing import compute_dhash, hamming_distance
+from media_dedup.models import MediaFile
 
 
 def ffmpeg_available() -> bool:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from toolkit.media_dedup.hashing import (
+from media_dedup.hashing import (
     are_graphically_crop_compatible,
     compute_crop_signature,
     compute_dhash,

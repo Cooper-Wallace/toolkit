@@ -3,10 +3,9 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "toolkit"
+name = "media-dedup"
 version = "0.1.0"
-description = "Personal developer and quality-of-life CLI utilities."
-readme = "README.md"
+description = "Local image and video deduplication and smart subject-based renamer"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = [
@@ -23,8 +22,7 @@ dev = [
 ]
 
 [project.scripts]
-toolkit = "toolkit.cli:main"
-media-dedup = "toolkit.media_dedup.cli:main"
+media-dedup = "media_dedup.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -38,10 +36,10 @@ select = ["E", "F", "I", "N", "W", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--cov=toolkit --cov-report=term-missing"
+addopts = "--cov=media_dedup --cov-report=term-missing"
 
 [tool.coverage.run]
-source = ["toolkit"]
+source = ["media_dedup"]
 
 [tool.coverage.report]
 fail_under = 80
