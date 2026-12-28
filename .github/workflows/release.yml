@@ -2,68 +2,63 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag override (optional)'
-        required: false
-        type: string
+    branches:
+      - main
 
 permissions:
   contents: write
+  pull-requests: write
+  statuses: write
+  actions: write
+  packages: write
 
 jobs:
-  release:
-    name: Build & Publish Release
+  release-stage:
+    name: "Semantic Release Gate"
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-release-prep.yml@v1
+    with:
+      staging-branch: "release-staging"
+      target-branch: "main"
+
+  package-release:
+    name: "Package & Upload Assets"
+    needs: release-stage
+    if: ${{ needs.release-stage.outputs.releases_created == 'true' }}
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-release-go.yml@v1
+    with:
+      tag-name: ${{ needs.release-stage.outputs.tag_name }}
+      go-version: "1.23"
+
+  package-polyglot-assets:
+    name: "Package & Upload Polyglot Assets"
+    needs: [release-stage, package-release]
+    if: ${{ needs.release-stage.outputs.releases_created == 'true' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.release-stage.outputs.tag_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Checkout repository
+      - name: Checkout tagged release
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.release-stage.outputs.tag_name }}
           fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version: "1.23"
+          cache: true
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: "3.12"
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
-
-      - name: Resolve release tag
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            TAG="$(git describe --tags --abbrev=0 2>/dev/null || echo 'dev')"
-          fi
-          echo "TAG=${TAG}" >> "$GITHUB_ENV"
-
-      - name: Cross-compile toolkit Go CLI
-        run: |
-          mkdir -p dist
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
-            GOOS="${target%/*}"
-            GOARCH="${target#*/}"
-            EXT=""
-            if [ "$GOOS" = "windows" ]; then
-              EXT=".exe"
-            fi
-            OUTPUT="dist/toolkit-${GOOS}-${GOARCH}${EXT}"
-            echo "Building ${OUTPUT} (version ${TAG})..."
-            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build \
-              -ldflags "-s -w -X main.Version=${TAG}" \
-              -o "$OUTPUT" ./cmd/toolkit
-          done
 
       - name: Build Python tool wheels
         run: |
@@ -90,7 +85,7 @@ jobs:
               pkg="./cmd/$tool_name"
             fi
             echo "Building Go tool ${tool_name} (${pkg})..."
-            for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
               GOOS="${target%/*}"
               GOARCH="${target#*/}"
               EXT=""
@@ -106,7 +101,7 @@ jobs:
             done
           done
 
-      - name: Generate tools-manifest.json and checksums.txt
+      - name: Generate tools-manifest.json
         run: |
           python3 - <<'PY'
           import glob
@@ -127,15 +122,13 @@ jobs:
               json.dump(manifest, f, indent=2)
               f.write("\n")
           PY
-          (
-            cd dist
-            sha256sum * > checksums.txt
-          )
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.TAG }}
-          files: dist/*
-          generate_release_notes: true
+      - name: Upload polyglot assets to release
+        run: |
+          shopt -s nullglob
+          assets=(dist/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "No polyglot assets to upload."
+            exit 0
+          fi
+          gh release upload "${TAG}" dist/* --clobber

@@ -1,41 +1,26 @@
 name: CI
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
 
 jobs:
-  go-cli:
-    name: Go CLI
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.23'
-
-      - name: Check formatting
-        run: |
-          unformatted="$(gofmt -l cmd internal)"
-          if [ -n "$unformatted" ]; then
-            echo "Go files need formatting:"
-            echo "$unformatted"
-            exit 1
-          fi
-
-      - name: Run go vet
-        run: go vet ./...
-
-      - name: Run Go tests
-        run: go test -v -race ./...
+  ci:
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-go.yml@v1
+    secrets: inherit
+    with:
+      go-version: "1.23"
+      min-coverage: 80
 
   python-tools:
     name: Python Tools
+    if: github.head_ref != 'release-staging' && !startsWith(github.head_ref, 'release-')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -73,6 +58,7 @@ jobs:
 
   shell-check:
     name: Shell Check
+    if: github.head_ref != 'release-staging' && !startsWith(github.head_ref, 'release-')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

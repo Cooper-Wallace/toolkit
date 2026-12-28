@@ -631,3 +631,359 @@ func TestDownloadAndVerifyUpdateAndReplaceExecutable(t *testing.T) {
 		t.Fatal("expected error for tampered binary")
 	}
 }
+
+func TestConfigAndDiscovery_EdgeAndGuardedFailures(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	cfg, err := DefaultConfig("/tmp/repo")
+	if err != nil {
+		t.Fatalf("DefaultConfig failed: %v", err)
+	}
+	if cfg.BinDir != filepath.Join(home, ".local", "bin") {
+		t.Fatalf("unexpected BinDir: %q", cfg.BinDir)
+	}
+	if cfg.DataDir != filepath.Join(home, ".local", "share", "toolkit") {
+		t.Fatalf("unexpected DataDir: %q", cfg.DataDir)
+	}
+
+	norm, err := (Config{RepoRoot: "/tmp/repo"}).normalized()
+	if err != nil {
+		t.Fatalf("normalized failed: %v", err)
+	}
+	if norm.Stdout == nil || norm.Stderr == nil || norm.BinDir == "" || norm.DataDir == "" {
+		t.Fatalf("normalized left defaults empty: %+v", norm)
+	}
+
+	if IsInstalled(cfg, ToolManifest{Name: "empty-ep", Lang: "bash"}) {
+		t.Fatal("expected IsInstalled=false for empty entrypoints")
+	}
+
+	if _, err := DiscoverTools("   "); err == nil {
+		t.Fatal("expected error for empty repoRoot")
+	}
+
+	notDirRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(notDirRoot, "tools"), []byte("file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DiscoverTools(notDirRoot); err == nil {
+		t.Fatal("expected error when tools is a regular file")
+	}
+}
+
+func TestInstallAndUninstallTool_PythonAndGuardedFailures(t *testing.T) {
+	writeFakeTool := func(dir, name, script string) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\nPATH=/usr/bin:/bin\n"+script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("python install and uninstall with uv", func(t *testing.T) {
+		tmp := t.TempDir()
+		fakePath := filepath.Join(tmp, "fakebin")
+		if err := os.MkdirAll(fakePath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFakeTool(fakePath, "uv", `
+if [ "$1" = "venv" ]; then
+  mkdir -p "$2/bin"
+  printf '#!/bin/sh\nexit 0\n' > "$2/bin/python"
+  chmod +x "$2/bin/python"
+  exit 0
+fi
+if [ "$1" = "pip" ] && [ "$2" = "install" ]; then
+  py_bin="$4"
+  venv_bin="$(dirname "$py_bin")"
+  printf '#!/bin/sh\necho pytool\n' > "$venv_bin/py-tool"
+  chmod +x "$venv_bin/py-tool"
+  exit 0
+fi
+exit 1
+`)
+		t.Setenv("PATH", fakePath)
+
+		repoRoot := filepath.Join(tmp, "repo")
+		toolDir := writeManifest(t, repoRoot, "py-tool", `{
+			"name": "py-tool",
+			"lang": "python",
+			"entrypoints": ["py-tool"]
+		}`)
+		cfg := Config{
+			RepoRoot: repoRoot,
+			BinDir:   filepath.Join(tmp, "bin"),
+			DataDir:  filepath.Join(tmp, "data"),
+			Stdout:   &bytes.Buffer{},
+			Stderr:   &bytes.Buffer{},
+		}
+		tool := ToolManifest{Name: "py-tool", Lang: "python", Entrypoints: []string{"py-tool"}, Dir: toolDir}
+
+		if err := InstallTool(cfg, tool); err != nil {
+			t.Fatalf("InstallTool python (uv) failed: %v", err)
+		}
+		if !IsInstalled(cfg, tool) {
+			t.Fatal("expected python tool installed")
+		}
+		if err := UninstallTool(cfg, tool); err != nil {
+			t.Fatalf("UninstallTool python failed: %v", err)
+		}
+		if IsInstalled(cfg, tool) {
+			t.Fatal("expected python tool uninstalled")
+		}
+		if _, err := os.Stat(filepath.Join(cfg.DataDir, "venvs", "py-tool")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected venv removed, err=%v", err)
+		}
+	})
+
+	t.Run("python fallback without uv", func(t *testing.T) {
+		tmp := t.TempDir()
+		fakePath := filepath.Join(tmp, "fakebin")
+		if err := os.MkdirAll(fakePath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFakeTool(fakePath, "python3", `
+if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+  venv_dir="$3"
+  mkdir -p "$venv_dir/bin"
+  cat > "$venv_dir/bin/pip" <<'EOF'
+#!/bin/sh
+PATH=/usr/bin:/bin
+venv_bin="$(dirname "$0")"
+printf '#!/bin/sh\necho ok\n' > "$venv_bin/py-tool"
+chmod +x "$venv_bin/py-tool"
+EOF
+  chmod +x "$venv_dir/bin/pip"
+  exit 0
+fi
+exit 1
+`)
+		t.Setenv("PATH", fakePath)
+
+		repoRoot := filepath.Join(tmp, "repo")
+		toolDir := writeManifest(t, repoRoot, "py-tool", `{
+			"name": "py-tool",
+			"lang": "python",
+			"entrypoints": ["py-tool"]
+		}`)
+		cfg := Config{
+			RepoRoot: repoRoot,
+			BinDir:   filepath.Join(tmp, "bin"),
+			DataDir:  filepath.Join(tmp, "data"),
+			Stdout:   &bytes.Buffer{},
+			Stderr:   &bytes.Buffer{},
+		}
+		tool := ToolManifest{Name: "py-tool", Lang: "python", Entrypoints: []string{"py-tool"}, Dir: toolDir}
+
+		// Dry-run fallback branch
+		dryCfg := cfg
+		dryCfg.DryRun = true
+		if err := InstallTool(dryCfg, tool); err != nil {
+			t.Fatalf("InstallTool python dry-run fallback failed: %v", err)
+		}
+
+		// Real fallback install
+		if err := InstallTool(cfg, tool); err != nil {
+			t.Fatalf("InstallTool python fallback failed: %v", err)
+		}
+		if !IsInstalled(cfg, tool) {
+			t.Fatal("expected python fallback tool installed")
+		}
+	})
+
+	t.Run("python guarded failures", func(t *testing.T) {
+		tmp := t.TempDir()
+		emptyPath := filepath.Join(tmp, "empty")
+		if err := os.MkdirAll(emptyPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", emptyPath)
+
+		toolDir := writeManifest(t, filepath.Join(tmp, "repo"), "py-tool", `{
+			"name": "py-tool",
+			"lang": "python",
+			"entrypoints": ["py-tool"]
+		}`)
+		cfg := Config{
+			BinDir:  filepath.Join(tmp, "bin"),
+			DataDir: filepath.Join(tmp, "data"),
+			Stdout:  &bytes.Buffer{},
+			Stderr:  &bytes.Buffer{},
+		}
+		tool := ToolManifest{Name: "py-tool", Lang: "python", Entrypoints: []string{"py-tool"}, Dir: toolDir}
+
+		if err := InstallTool(cfg, tool); err == nil {
+			t.Fatal("expected error when neither uv nor python3 is in PATH")
+		}
+		if err := InstallTool(cfg, ToolManifest{Name: "bad", Lang: "python", Entrypoints: []string{"bad"}}); err == nil {
+			t.Fatal("expected error for empty Dir")
+		}
+		if err := InstallTool(cfg, ToolManifest{Name: "", Lang: "python", Entrypoints: []string{"bad"}, Dir: toolDir}); err == nil {
+			t.Fatal("expected error for invalid manifest")
+		}
+		if err := UninstallTool(cfg, ToolManifest{Name: "", Lang: "python", Entrypoints: []string{"bad"}}); err == nil {
+			t.Fatal("expected error for invalid manifest in UninstallTool")
+		}
+	})
+
+	t.Run("go tool root package, dry-run, and missing toolchain", func(t *testing.T) {
+		tmp := t.TempDir()
+		repoRoot := filepath.Join(tmp, "repo")
+		toolDir := writeManifest(t, repoRoot, "rootgo", `{
+			"name": "rootgo",
+			"lang": "go",
+			"entrypoints": ["rootgo"]
+		}`)
+		if err := os.WriteFile(filepath.Join(toolDir, "go.mod"), []byte("module example.com/rootgo\n\ngo 1.23\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(toolDir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg := Config{
+			RepoRoot: repoRoot,
+			BinDir:   filepath.Join(tmp, "bin"),
+			DataDir:  filepath.Join(tmp, "data"),
+			Stdout:   &bytes.Buffer{},
+			Stderr:   &bytes.Buffer{},
+		}
+		tool := ToolManifest{Name: "rootgo", Lang: "go", Entrypoints: []string{"rootgo"}, Dir: toolDir}
+
+		dryCfg := cfg
+		dryCfg.DryRun = true
+		if err := InstallTool(dryCfg, tool); err != nil {
+			t.Fatalf("InstallTool go dry-run failed: %v", err)
+		}
+
+		if err := InstallTool(cfg, tool); err != nil {
+			t.Fatalf("InstallTool go root package failed: %v", err)
+		}
+
+		// Guarded failure when go is not in PATH.
+		emptyPath := filepath.Join(tmp, "empty")
+		if err := os.MkdirAll(emptyPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", emptyPath)
+		if err := InstallTool(cfg, tool); err == nil {
+			t.Fatal("expected error when go binary is missing from PATH")
+		}
+	})
+}
+
+func TestDoctorAndUpdate_GuardedFailures(t *testing.T) {
+	// DoctorTool with unsupported lang and missing runtimes.
+	res := DoctorTool(ToolManifest{Name: "weird", Lang: "ruby", Entrypoints: []string{"weird"}}, func(string) (string, error) {
+		return "", errors.New("not found")
+	})
+	if res.Status != DoctorMissingRequired || !res.HasErrors() {
+		t.Fatalf("expected DoctorMissingRequired for unsupported lang, got %+v", res)
+	}
+
+	bashMissing := DoctorTool(ToolManifest{Name: "sh", Lang: "bash", Entrypoints: []string{"sh"}}, func(string) (string, error) {
+		return "", errors.New("not found")
+	})
+	if len(bashMissing.MissingRuntime) != 1 || bashMissing.MissingRuntime[0] != "bash" {
+		t.Fatalf("expected missing bash runtime, got %+v", bashMissing)
+	}
+
+	// Semver and version comparison edge cases.
+	if !isNewerVersion("v1.0.0-rc.1", "v1.0.1") {
+		t.Fatal("expected v1.0.1 newer than v1.0.0-rc.1")
+	}
+	if isNewerVersion("v1.2", "v1.2") {
+		t.Fatal("expected equal non-semver versions not newer")
+	}
+	if !isNewerVersion("v1.2", "v1.3") {
+		t.Fatal("expected differing non-semver versions to trigger update")
+	}
+	if isNewerVersion("v1.0.0", "") {
+		t.Fatal("expected empty latest version not newer")
+	}
+
+	// CheckUpdate malformed JSON and missing tag_name.
+	badJSONSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("{not-json"))
+	}))
+	defer badJSONSrv.Close()
+	if _, err := CheckUpdate("Cooper-Wallace/toolkit", "v0.1.0", badJSONSrv.URL, badJSONSrv.Client()); err == nil {
+		t.Fatal("expected error on malformed JSON")
+	}
+
+	noTagSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"tag_name": ""}`))
+	}))
+	defer noTagSrv.Close()
+	if _, err := CheckUpdate("Cooper-Wallace/toolkit", "v0.1.0", noTagSrv.URL, noTagSrv.Client()); err == nil {
+		t.Fatal("expected error on empty tag_name")
+	}
+
+	// DownloadAndVerifyUpdate guarded failures.
+	if _, err := DownloadAndVerifyUpdate(ReleaseInfo{LatestVersion: "v0.2.0"}, nil); err == nil {
+		t.Fatal("expected error when AssetURL is empty")
+	}
+	if _, err := DownloadAndVerifyUpdate(ReleaseInfo{LatestVersion: "v0.2.0", AssetName: "a", AssetURL: "http://x"}, nil); err == nil {
+		t.Fatal("expected error when ChecksumURL is empty")
+	}
+
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/missing-entry":
+			_, _ = w.Write([]byte("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other-file\n"))
+		case "/valid-checksum":
+			_, _ = w.Write([]byte("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  toolkit-bin\n"))
+		default:
+			http.Error(w, "nope", http.StatusInternalServerError)
+		}
+	}))
+	defer errSrv.Close()
+
+	if _, err := DownloadAndVerifyUpdate(ReleaseInfo{
+		LatestVersion: "v0.2.0",
+		AssetName:     "toolkit-bin",
+		AssetURL:      errSrv.URL + "/500",
+		ChecksumURL:   errSrv.URL + "/500",
+	}, errSrv.Client()); err == nil {
+		t.Fatal("expected error when checksums download returns HTTP 500")
+	}
+
+	if _, err := DownloadAndVerifyUpdate(ReleaseInfo{
+		LatestVersion: "v0.2.0",
+		AssetName:     "toolkit-bin",
+		AssetURL:      errSrv.URL + "/500",
+		ChecksumURL:   errSrv.URL + "/missing-entry",
+	}, errSrv.Client()); err == nil {
+		t.Fatal("expected error when asset is missing from checksums.txt")
+	}
+
+	if _, err := DownloadAndVerifyUpdate(ReleaseInfo{
+		LatestVersion: "v0.2.0",
+		AssetName:     "toolkit-bin",
+		AssetURL:      errSrv.URL + "/500",
+		ChecksumURL:   errSrv.URL + "/valid-checksum",
+	}, errSrv.Client()); err == nil {
+		t.Fatal("expected error when binary download returns HTTP 500")
+	}
+
+	// ReplaceExecutable via symlink and missing target dir.
+	dir := t.TempDir()
+	realBin := filepath.Join(dir, "real-toolkit")
+	if err := os.WriteFile(realBin, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkBin := filepath.Join(dir, "toolkit-link")
+	if err := os.Symlink(realBin, linkBin); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReplaceExecutable(linkBin, []byte("new-via-symlink")); err != nil {
+		t.Fatalf("ReplaceExecutable via symlink failed: %v", err)
+	}
+	got, err := os.ReadFile(realBin)
+	if err != nil || string(got) != "new-via-symlink" {
+		t.Fatalf("expected symlink target updated, got=%q err=%v", string(got), err)
+	}
+	if err := ReplaceExecutable(filepath.Join(dir, "no-such-dir", "toolkit"), []byte("x")); err == nil {
+		t.Fatal("expected error when target directory does not exist")
+	}
+}

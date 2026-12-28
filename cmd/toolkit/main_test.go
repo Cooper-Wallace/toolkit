@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -347,4 +349,311 @@ func TestCLI_UpdateCheckAndDryRun(t *testing.T) {
 	if !strings.Contains(stdout.String(), "[dry-run] update v0.1.0 -> v0.2.0") {
 		t.Fatalf("unexpected update --dry-run stdout: %q", stdout.String())
 	}
+}
+
+func TestCLI_RunWithEnvDefaultsAndFlagErrors(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := runWithEnv([]string{"version"}, cliEnv{stdout: &stdout, stderr: &stderr})
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d", code)
+	}
+
+	for _, args := range [][]string{
+		{"list", "--help"},
+		{"install", "--help"},
+		{"uninstall", "--help"},
+		{"doctor", "--help"},
+		{"update", "--help"},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if got := run(args, &stdout, &stderr); got != 0 {
+			t.Fatalf("%v expected exit 0, got %d (stderr=%s)", args, got, stderr.String())
+		}
+	}
+
+	for _, args := range [][]string{
+		{"list", "--bad-flag"},
+		{"list", "extra-pos"},
+		{"install", "--bad-flag"},
+		{"uninstall", "--bad-flag"},
+		{"uninstall"},
+		{"doctor", "--bad-flag"},
+		{"update", "--bad-flag"},
+		{"update", "extra-pos"},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if got := run(args, &stdout, &stderr); got != 2 {
+			t.Fatalf("%v expected exit 2, got %d", args, got)
+		}
+	}
+}
+
+func TestCLI_RepoRootAndEmptyDiscovery(t *testing.T) {
+	emptyRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(emptyRoot, "tools"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, subcmd := range []string{"list", "doctor"} {
+		var stdout, stderr bytes.Buffer
+		env := defaultEnv(&stdout, &stderr)
+		env.binDir = t.TempDir()
+		env.dataDir = t.TempDir()
+		if code := runWithEnv([]string{subcmd, "--repo-root", emptyRoot}, env); code != 0 {
+			t.Fatalf("%s on empty tools dir failed (%d): %s", subcmd, code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "No tools discovered.") {
+			t.Fatalf("%s expected 'No tools discovered.', got %q", subcmd, stdout.String())
+		}
+	}
+
+	// Guarded failure: no tools directory anywhere.
+	noToolsDir := t.TempDir()
+	for _, args := range [][]string{
+		{"list"},
+		{"install", "--all"},
+		{"uninstall", "hello-sh"},
+		{"doctor"},
+	} {
+		var stdout, stderr bytes.Buffer
+		env := defaultEnv(&stdout, &stderr)
+		env.getenv = func(string) string { return "" }
+		env.getwd = func() (string, error) { return noToolsDir, nil }
+		env.exePath = func() (string, error) { return filepath.Join(noToolsDir, "toolkit"), nil }
+		if code := runWithEnv(args, env); code != 1 {
+			t.Fatalf("%v expected exit 1 when repo root missing, got %d", args, code)
+		}
+	}
+
+	// Guarded failure: invalid repo root (no tools/ subdir) passed explicitly.
+	badRoot := t.TempDir()
+	for _, args := range [][]string{
+		{"list", "--repo-root", badRoot},
+		{"install", "--repo-root", badRoot, "--all"},
+		{"uninstall", "--repo-root", badRoot, "hello-sh"},
+		{"doctor", "--repo-root", badRoot},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := runWithEnv(args, defaultEnv(&stdout, &stderr)); code != 1 {
+			t.Fatalf("%v expected exit 1 on missing tools/, got %d", args, code)
+		}
+	}
+}
+
+func TestCLI_ListInstalledAndUninstallAndDoctorEdges(t *testing.T) {
+	repoRoot, binDir, dataDir := setupTestRepo(t)
+
+	var stdout, stderr bytes.Buffer
+	env := defaultEnv(&stdout, &stderr)
+	env.binDir = binDir
+	env.dataDir = dataDir
+
+	if code := runWithEnv([]string{"install", "--repo-root", repoRoot, "hello-sh"}, env); code != 0 {
+		t.Fatalf("install failed: %s", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWithEnv([]string{"list", "--repo-root", repoRoot}, env); code != 0 {
+		t.Fatalf("list failed: %s", stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "installed") {
+		t.Fatalf("expected 'installed' in list output, got:\n%s", stdout.String())
+	}
+
+	// Uninstall dry-run must leave binary intact.
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWithEnv([]string{"uninstall", "--dry-run", "--repo-root", repoRoot, "hello-sh"}, env); code != 0 {
+		t.Fatalf("uninstall --dry-run failed: %s", stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(binDir, "hello-sh")); err != nil {
+		t.Fatalf("expected hello-sh preserved after dry-run uninstall: %v", err)
+	}
+
+	// Uninstall unknown tool -> exit 1.
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWithEnv([]string{"uninstall", "--repo-root", repoRoot, "unknown-tool"}, env); code != 1 {
+		t.Fatalf("expected exit 1 for unknown uninstall tool, got %d", code)
+	}
+
+	// Install failure when entrypoint missing.
+	badToolDir := filepath.Join(repoRoot, "tools", "broken-sh")
+	if err := os.MkdirAll(badToolDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badToolDir, "tool.json"), []byte(`{
+		"name": "broken-sh",
+		"lang": "bash",
+		"entrypoints": ["missing-script"]
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWithEnv([]string{"install", "--repo-root", repoRoot, "broken-sh"}, env); code != 1 {
+		t.Fatalf("expected exit 1 when installing broken tool, got %d", code)
+	}
+
+	// Doctor unknown tool and missing runtime.
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWithEnv([]string{"doctor", "--repo-root", repoRoot, "nonexistent"}, env); code != 1 {
+		t.Fatalf("expected exit 1 for unknown doctor tool, got %d", code)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	env.lookPath = makeLookPath()
+	if code := runWithEnv([]string{"doctor", "--repo-root", repoRoot, "hello-sh"}, env); code != 1 {
+		t.Fatalf("expected exit 1 for missing runtime in doctor, got %d", code)
+	}
+	if !strings.Contains(stdout.String(), "missing runtime:") {
+		t.Fatalf("expected 'missing runtime:' in doctor output, got:\n%s", stdout.String())
+	}
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestCLI_UpdateApplyAndGuardedFailures(t *testing.T) {
+	origVersion := Version
+	defer func() { Version = origVersion }()
+
+	assetName := fmt.Sprintf("toolkit-%s-%s", runtime.GOOS, runtime.GOARCH)
+	if runtime.GOOS == "windows" {
+		assetName += ".exe"
+	}
+
+	t.Run("up to date", func(t *testing.T) {
+		Version = "v0.2.0"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"tag_name": "v0.2.0", "html_url": "https://example.invalid", "assets": []}`)
+		}))
+		defer srv.Close()
+
+		var stdout, stderr bytes.Buffer
+		env := defaultEnv(&stdout, &stderr)
+		env.apiBaseURL = srv.URL
+		env.httpClient = srv.Client()
+
+		if code := runWithEnv([]string{"update"}, env); code != 0 {
+			t.Fatalf("expected exit 0 when up to date, got %d (%s)", code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "toolkit is up to date (v0.2.0)") {
+			t.Fatalf("unexpected stdout: %q", stdout.String())
+		}
+	})
+
+	t.Run("check update API error", func(t *testing.T) {
+		Version = "v0.1.0"
+		var stdout, stderr bytes.Buffer
+		env := defaultEnv(&stdout, &stderr)
+		if code := runWithEnv([]string{"update", "--repo", "invalid"}, env); code != 1 {
+			t.Fatalf("expected exit 1 on invalid repo, got %d", code)
+		}
+	})
+
+	t.Run("exePath error", func(t *testing.T) {
+		Version = "v0.1.0"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"tag_name": "v0.2.0", "html_url": "https://example.invalid", "assets": []}`)
+		}))
+		defer srv.Close()
+
+		var stdout, stderr bytes.Buffer
+		env := defaultEnv(&stdout, &stderr)
+		env.apiBaseURL = srv.URL
+		env.httpClient = srv.Client()
+		env.exePath = func() (string, error) { return "", errors.New("no exe") }
+
+		if code := runWithEnv([]string{"update"}, env); code != 1 {
+			t.Fatalf("expected exit 1 on exePath failure, got %d", code)
+		}
+	})
+
+	t.Run("download error", func(t *testing.T) {
+		Version = "v0.1.0"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"tag_name": "v0.2.0", "html_url": "https://example.invalid", "assets": []}`)
+		}))
+		defer srv.Close()
+
+		var stdout, stderr bytes.Buffer
+		env := defaultEnv(&stdout, &stderr)
+		env.apiBaseURL = srv.URL
+		env.httpClient = srv.Client()
+		env.exePath = func() (string, error) { return filepath.Join(t.TempDir(), "toolkit"), nil }
+
+		if code := runWithEnv([]string{"update"}, env); code != 1 {
+			t.Fatalf("expected exit 1 when assets missing, got %d", code)
+		}
+	})
+
+	t.Run("full update apply and replace failure", func(t *testing.T) {
+		Version = "v0.1.0"
+		var srv *httptest.Server
+		payload := []byte("toolkit-updated-binary-v0.2.0")
+		digest := sha256Hex(payload)
+
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/Cooper-Wallace/toolkit/releases/latest":
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{
+					"tag_name": "v0.2.0",
+					"html_url": "https://example.invalid/v0.2.0",
+					"assets": [
+						{"name": %q, "browser_download_url": "%s/bin"},
+						{"name": "checksums.txt", "browser_download_url": "%s/checksums.txt"}
+					]
+				}`, assetName, srv.URL, srv.URL)
+			case "/checksums.txt":
+				fmt.Fprintf(w, "%s  %s\n", digest, assetName)
+			case "/bin":
+				_, _ = w.Write(payload)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		exeFile := filepath.Join(t.TempDir(), "toolkit")
+		if err := os.WriteFile(exeFile, []byte("old"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		var stdout, stderr bytes.Buffer
+		env := defaultEnv(&stdout, &stderr)
+		env.apiBaseURL = srv.URL
+		env.httpClient = srv.Client()
+		env.exePath = func() (string, error) { return exeFile, nil }
+
+		if code := runWithEnv([]string{"update"}, env); code != 0 {
+			t.Fatalf("update apply failed (%d): %s", code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "Updated toolkit from v0.1.0 to v0.2.0") {
+			t.Fatalf("unexpected stdout: %q", stdout.String())
+		}
+		got, err := os.ReadFile(exeFile)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("expected updated binary on disk, got=%q err=%v", string(got), err)
+		}
+
+		// Replace failure when target directory does not exist.
+		stdout.Reset()
+		stderr.Reset()
+		env.exePath = func() (string, error) { return filepath.Join(t.TempDir(), "missing-dir", "toolkit"), nil }
+		if code := runWithEnv([]string{"update"}, env); code != 1 {
+			t.Fatalf("expected exit 1 on ReplaceExecutable failure, got %d", code)
+		}
+	})
 }
